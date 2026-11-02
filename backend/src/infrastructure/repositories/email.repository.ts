@@ -1,4 +1,4 @@
-import type { EmailStatus } from '@prisma/client';
+import type { EmailStatus } from '../../../generated/prisma/index.js';
 import { prisma } from '../database/prisma.js';
 
 export const emailRepository = {

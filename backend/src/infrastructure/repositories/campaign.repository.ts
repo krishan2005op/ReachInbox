@@ -1,10 +1,17 @@
-import type { CampaignStatus } from '@prisma/client';
+import type { CampaignStatus } from '../../../generated/prisma/index.js';
 import { prisma } from '../database/prisma.js';
 
 export const campaignRepository = {
   findForUser(userId: string, campaignId: string) {
     return prisma.campaign.findFirst({
       where: { id: campaignId, userId },
+      include: { _count: { select: { emails: true } } },
+    });
+  },
+
+  findByIdempotencyKey(userId: string, idempotencyKey: string) {
+    return prisma.campaign.findFirst({
+      where: { userId, idempotencyKey },
       include: { _count: { select: { emails: true } } },
     });
   },

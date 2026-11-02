@@ -28,6 +28,69 @@ Useful commands:
 - `npm run build` — compile both apps
 - `npm run typecheck` — check both apps
 
+## Module 3: scheduling and delivery pipeline
+
+### Processes
+
+Run `npm run dev` to start the API, the BullMQ worker/outbox dispatcher, and the web shell. The worker can also be started independently with `npm run dev:worker --workspace backend`. BullMQ stores delayed jobs in Redis with append-only persistence enabled by Compose. On startup, the worker drains only durable unpublished outbox records and uses deterministic job IDs; it does not rebuild the queue by copying all scheduled database rows.
+
+Before creating a sender, set `INTEGRATION_ENCRYPTION_KEY` in the root `.env` to a locally generated 32-byte hex value. Set `BULL_BOARD_TOKEN` to a separate random secret before opening the queue dashboard. Configure `WORKER_CONCURRENCY`, `MIN_EMAIL_DELAY_MS`, and `MAX_EMAILS_PER_HOUR_PER_SENDER` there to change local worker behavior.
+
+`POST /api/schedules` creates the campaign, recipient emails, and outbox events in one PostgreSQL transaction. The dispatcher publishes each outbox event to BullMQ and marks it published after Redis acknowledges the job. If a process fails between those steps, the dispatcher retries the same event and deterministic job ID. SMTP is sent by a separate worker process through each sender's verified Nodemailer SMTP configuration.
+
+The worker uses configurable concurrency (`WORKER_CONCURRENCY`, default 5), a Redis Lua script for cross-worker sender spacing (`MIN_EMAIL_DELAY_MS`, default 2000 ms), and atomic UTC-hour counters per sender and campaign. The effective hourly limit is the lower of the campaign setting and `MAX_EMAILS_PER_HOUR_PER_SENDER` (default 200). A full window moves the job to the next UTC hour; it does not drop or permanently fail it. A hit is persisted once per sender/hour so the Slack integration in Module 4 can notify from that record.
+
+SMTP cannot provide exactly-once delivery. If a worker stops while an SMTP submission outcome is uncertain, the email is marked `AMBIGUOUS` and is not automatically resent. Explicit transient SMTP 4xx responses are retried with BullMQ backoff; explicit 5xx responses are recorded as failures.
+
+The Bull Board UI is served at `/admin/queues` and requires `BULL_BOARD_TOKEN`. Use HTTP Basic authentication in a browser (username `reachinbox`, password the token), or send `Authorization: Bearer <BULL_BOARD_TOKEN>` from a command line. If no token is configured, the route returns 503. Generate a token locally with:
+
+```powershell
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+```
+
+Until Google OAuth is added in Module 4, schedule/sender APIs use a fixed local developer identity only when `NODE_ENV=development`; they refuse requests in other environments.
+
+### Scheduling API
+
+Create a sender with verified Ethereal SMTP credentials:
+
+```http
+POST http://localhost:4000/api/senders
+Content-Type: application/json
+
+{
+  "email": "sender@ethereal.email",
+  "displayName": "ReachInbox Demo",
+  "smtpHost": "smtp.ethereal.email",
+  "smtpPort": 587,
+  "smtpSecure": false,
+  "smtpUsername": "YOUR_ETHEREAL_USER",
+  "smtpPassword": "YOUR_ETHEREAL_PASSWORD"
+}
+```
+
+Create a schedule (use the returned sender ID):
+
+```http
+POST http://localhost:4000/api/schedules
+Content-Type: application/json
+Idempotency-Key: demo-campaign-001
+
+{
+  "senderId": "SENDER_UUID",
+  "subject": "A ReachInbox demo",
+  "body": "Hello from the scheduler.",
+  "recipients": ["first@example.com", "second@example.com"],
+  "startAt": "2030-01-01T10:00:00.000Z",
+  "delayBetweenMs": 2000,
+  "hourlyLimit": 100
+}
+```
+
+List records with `GET /api/emails?status=QUEUED&limit=100`. Valid statuses are `SCHEDULED`, `QUEUED`, `SENDING`, `SENT`, `FAILED`, and `AMBIGUOUS`.
+
+For Ethereal sends, successful email records include `smtpPreviewUrl`; open that URL to inspect the captured message. Ethereal captures test messages and does not deliver them to real recipients. See the [Ethereal SMTP settings](https://ethereal.email/help) and [Ethereal overview](https://ethereal.email/) for account setup and preview behavior.
+
 ## Module 2: database and backend foundations
 
 ### Database and data ownership

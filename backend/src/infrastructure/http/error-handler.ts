@@ -11,6 +11,18 @@ export const errorHandler: ErrorRequestHandler = (error, _request, response, _ne
     return;
   }
 
+  if (error && typeof error === 'object' && 'type' in error) {
+    const requestError = error as { type?: string };
+    if (requestError.type === 'entity.parse.failed') {
+      response.status(400).json({ error: { code: 'MALFORMED_JSON', message: 'Request body must be valid JSON' } });
+      return;
+    }
+    if (requestError.type === 'entity.too.large') {
+      response.status(413).json({ error: { code: 'REQUEST_TOO_LARGE', message: 'Request body is too large' } });
+      return;
+    }
+  }
+
   console.error('Unhandled request error', error);
   response.status(500).json({ error: { code: 'INTERNAL_ERROR', message: 'An unexpected error occurred' } });
 };

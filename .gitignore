@@ -10,3 +10,4 @@ coverage/
 .idea/
 .vscode/
 backend/prisma/generated/
+backend/generated/prisma/

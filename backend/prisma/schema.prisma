@@ -1,5 +1,6 @@
 generator client {
   provider = "prisma-client-js"
+  output   = "../generated/prisma"
 }
 
 datasource db {
@@ -121,6 +122,7 @@ model Email {
   attemptCount   Int               @default(0)
   sentAt         DateTime?         @db.Timestamptz(3)
   smtpMessageId  String?           @db.VarChar(500)
+  smtpPreviewUrl String?           @db.Text
   lastError      String?           @db.Text
   createdAt      DateTime          @default(now()) @db.Timestamptz(3)
   updatedAt      DateTime          @updatedAt @db.Timestamptz(3)
