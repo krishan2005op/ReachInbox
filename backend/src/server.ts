@@ -1,14 +1,19 @@
-import 'dotenv/config';
+import { env } from './config/env.js';
 import { createApp } from './app.js';
 
-const port = Number(process.env.PORT ?? 4000);
-const frontendOrigin = process.env.FRONTEND_ORIGIN ?? 'http://localhost:5173';
+const app = createApp(env.frontendOrigin);
+const server = app.listen(env.port, () => {
+  console.log(`ReachInbox API listening on http://localhost:${env.port}`);
+});
 
-if (!Number.isInteger(port) || port < 1 || port > 65535) {
-  throw new Error('PORT must be a valid TCP port');
+async function shutdown(signal: string) {
+  console.log(`${signal} received; closing API and database connection`);
+  server.close(async () => {
+    const { prisma } = await import('./infrastructure/database/prisma.js');
+    await prisma.$disconnect();
+    process.exit(0);
+  });
 }
 
-const app = createApp(frontendOrigin);
-app.listen(port, () => {
-  console.log(`ReachInbox API listening on http://localhost:${port}`);
-});
+process.on('SIGINT', () => void shutdown('SIGINT'));
+process.on('SIGTERM', () => void shutdown('SIGTERM'));

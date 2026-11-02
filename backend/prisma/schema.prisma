@@ -1,0 +1,205 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum CampaignStatus {
+  DRAFT
+  SCHEDULED
+  PAUSED
+  COMPLETED
+}
+
+enum EmailStatus {
+  SCHEDULED
+  QUEUED
+  SENDING
+  SENT
+  FAILED
+  AMBIGUOUS
+}
+
+enum OutboxStatus {
+  PENDING
+  PROCESSING
+  PUBLISHED
+  FAILED
+}
+
+enum DeliveryAttemptStatus {
+  STARTED
+  SENT
+  FAILED
+  AMBIGUOUS
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+model User {
+  id              String                  @id @default(uuid()) @db.Uuid
+  email           String                  @unique @db.VarChar(320)
+  name            String                  @db.VarChar(200)
+  avatarUrl       String?
+  createdAt       DateTime                @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime                @updatedAt @db.Timestamptz(3)
+  senders         Sender[]
+  campaigns       Campaign[]
+  emails          Email[]
+  slackConnection SlackConnection?
+  notifications   RateLimitNotification[]
+  outboxEvents    OutboxEvent[]
+
+  @@index([createdAt])
+}
+
+model Sender {
+  id                     String                  @id @default(uuid()) @db.Uuid
+  userId                 String                  @db.Uuid
+  email                  String                  @db.VarChar(320)
+  displayName            String?                 @db.VarChar(200)
+  smtpHost               String                  @db.VarChar(255)
+  smtpPort               Int
+  smtpSecure             Boolean                 @default(false)
+  smtpUsername           String                  @db.VarChar(320)
+  smtpPasswordCiphertext String
+  smtpPasswordIv         String                  @db.VarChar(64)
+  smtpPasswordAuthTag    String                  @db.VarChar(64)
+  isEnabled              Boolean                 @default(true)
+  createdAt              DateTime                @default(now()) @db.Timestamptz(3)
+  updatedAt              DateTime                @updatedAt @db.Timestamptz(3)
+  user                   User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  campaigns              Campaign[]
+  emails                 Email[]
+  notifications          RateLimitNotification[]
+
+  @@unique([userId, email])
+  @@index([userId, isEnabled])
+}
+
+model Campaign {
+  id             String         @id @default(uuid()) @db.Uuid
+  userId         String         @db.Uuid
+  senderId       String         @db.Uuid
+  subject        String         @db.VarChar(998)
+  body           String         @db.Text
+  startAt        DateTime       @db.Timestamptz(3)
+  delayBetweenMs Int
+  hourlyLimit    Int
+  status         CampaignStatus @default(DRAFT)
+  idempotencyKey String?        @db.VarChar(200)
+  createdAt      DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime       @updatedAt @db.Timestamptz(3)
+  user           User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sender         Sender         @relation(fields: [senderId], references: [id], onDelete: Restrict)
+  emails         Email[]
+
+  @@unique([userId, idempotencyKey])
+  @@index([userId, status, startAt])
+  @@index([senderId, status, startAt])
+}
+
+model Email {
+  id             String            @id @default(uuid()) @db.Uuid
+  userId         String            @db.Uuid
+  campaignId     String            @db.Uuid
+  senderId       String            @db.Uuid
+  recipient      String            @db.VarChar(320)
+  subject        String            @db.VarChar(998)
+  body           String            @db.Text
+  scheduledAt    DateTime          @db.Timestamptz(3)
+  status         EmailStatus       @default(SCHEDULED)
+  queueJobId     String?           @unique @db.VarChar(200)
+  idempotencyKey String?           @db.VarChar(200)
+  attemptCount   Int               @default(0)
+  sentAt         DateTime?         @db.Timestamptz(3)
+  smtpMessageId  String?           @db.VarChar(500)
+  lastError      String?           @db.Text
+  createdAt      DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime          @updatedAt @db.Timestamptz(3)
+  user           User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  campaign       Campaign          @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  sender         Sender            @relation(fields: [senderId], references: [id], onDelete: Restrict)
+  attempts       DeliveryAttempt[]
+
+  @@unique([campaignId, recipient])
+  @@unique([userId, idempotencyKey])
+  @@index([userId, status, scheduledAt])
+  @@index([senderId, status, scheduledAt])
+  @@index([campaignId, status])
+  @@index([sentAt])
+}
+
+model OutboxEvent {
+  id          String       @id @default(uuid()) @db.Uuid
+  userId      String       @db.Uuid
+  aggregateId String       @db.Uuid
+  eventType   String       @db.VarChar(100)
+  dedupeKey   String       @unique @db.VarChar(240)
+  payload     Json
+  status      OutboxStatus @default(PENDING)
+  availableAt DateTime     @default(now()) @db.Timestamptz(3)
+  attempts    Int          @default(0)
+  lockedAt    DateTime?    @db.Timestamptz(3)
+  publishedAt DateTime?    @db.Timestamptz(3)
+  lastError   String?      @db.Text
+  createdAt   DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime     @updatedAt @db.Timestamptz(3)
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([status, availableAt])
+  @@index([aggregateId, eventType])
+}
+
+model DeliveryAttempt {
+  id            String                @id @default(uuid()) @db.Uuid
+  emailId       String                @db.Uuid
+  attemptNumber Int
+  status        DeliveryAttemptStatus @default(STARTED)
+  startedAt     DateTime              @default(now()) @db.Timestamptz(3)
+  finishedAt    DateTime?             @db.Timestamptz(3)
+  smtpMessageId String?               @db.VarChar(500)
+  error         String?               @db.Text
+  email         Email                 @relation(fields: [emailId], references: [id], onDelete: Cascade)
+
+  @@unique([emailId, attemptNumber])
+  @@index([status, startedAt])
+}
+
+model SlackConnection {
+  id                    String    @id @default(uuid()) @db.Uuid
+  userId                String    @unique @db.Uuid
+  teamId                String    @db.VarChar(100)
+  teamName              String    @db.VarChar(200)
+  botUserId             String?   @db.VarChar(100)
+  accessTokenCiphertext String
+  accessTokenIv         String    @db.VarChar(64)
+  accessTokenAuthTag    String    @db.VarChar(64)
+  connectedAt           DateTime  @default(now()) @db.Timestamptz(3)
+  revokedAt             DateTime? @db.Timestamptz(3)
+  updatedAt             DateTime  @updatedAt @db.Timestamptz(3)
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model RateLimitNotification {
+  id          String             @id @default(uuid()) @db.Uuid
+  userId      String             @db.Uuid
+  senderId    String             @db.Uuid
+  windowStart DateTime           @db.Timestamptz(3)
+  status      NotificationStatus @default(PENDING)
+  sentAt      DateTime?          @db.Timestamptz(3)
+  lastError   String?            @db.Text
+  createdAt   DateTime           @default(now()) @db.Timestamptz(3)
+  user        User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sender      Sender             @relation(fields: [senderId], references: [id], onDelete: Cascade)
+
+  @@unique([senderId, windowStart])
+  @@index([userId, createdAt])
+}
