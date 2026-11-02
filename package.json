@@ -9,7 +9,9 @@
     "dev:worker": "npm --workspace backend run dev:worker",
     "dev:frontend": "npm --workspace frontend run dev",
     "build": "npm run build --workspace backend && npm run build --workspace frontend",
-    "typecheck": "npm run typecheck --workspace backend && npm run typecheck --workspace frontend"
+    "typecheck": "npm run typecheck --workspace backend && npm run typecheck --workspace frontend",
+    "test:integration": "node scripts/integration-smoke.mjs",
+    "test:load:schedule": "node scripts/load-schedule.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.2.1",
