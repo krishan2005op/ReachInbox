@@ -1,6 +1,6 @@
 generator client {
   provider = "prisma-client-js"
-  output   = "../generated/prisma"
+  output   = "../generated/prisma-client"
 }
 
 datasource db {
@@ -184,6 +184,11 @@ model SlackConnection {
   accessTokenCiphertext String
   accessTokenIv         String    @db.VarChar(64)
   accessTokenAuthTag    String    @db.VarChar(64)
+  webhookUrlCiphertext  String?
+  webhookUrlIv          String?   @db.VarChar(64)
+  webhookUrlAuthTag     String?   @db.VarChar(64)
+  channelId             String?   @db.VarChar(100)
+  channelName           String?   @db.VarChar(200)
   connectedAt           DateTime  @default(now()) @db.Timestamptz(3)
   revokedAt             DateTime? @db.Timestamptz(3)
   updatedAt             DateTime  @updatedAt @db.Timestamptz(3)

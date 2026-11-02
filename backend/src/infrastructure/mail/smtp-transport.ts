@@ -1,5 +1,5 @@
 import nodemailer, { type Transporter } from 'nodemailer';
-import type { Sender } from '../../../generated/prisma/index.js';
+import type { Sender } from '../../../generated/prisma-client/index.js';
 import { env } from '../../config/env.js';
 import { decryptSecret } from '../security/credential-cipher.js';
 

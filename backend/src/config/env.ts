@@ -25,8 +25,19 @@ function integer(name: string, fallback: number): number {
   return value;
 }
 
+function optional(name: string): string | undefined {
+  const value = process.env[name]?.trim();
+  return value || undefined;
+}
+
+const nodeEnv = process.env.NODE_ENV ?? 'development';
+const sessionSecret = optional('SESSION_SECRET') ?? (nodeEnv === 'production' ? required('SESSION_SECRET') : 'reachinbox-local-session-secret-change-before-production');
+if (nodeEnv === 'production' && sessionSecret.length < 32) {
+  throw new Error('SESSION_SECRET must contain at least 32 characters in production');
+}
+
 export const env = {
-  nodeEnv: process.env.NODE_ENV ?? 'development',
+  nodeEnv,
   port: integer('PORT', 4000),
   frontendOrigin: process.env.FRONTEND_ORIGIN ?? 'http://localhost:5173',
   databaseUrl: required('DATABASE_URL'),
@@ -40,6 +51,17 @@ export const env = {
   outboxBatchSize: integer('OUTBOX_BATCH_SIZE', 100),
   smtpConnectionTimeoutMs: integer('SMTP_CONNECTION_TIMEOUT_MS', 30_000),
   bullBoardToken: process.env.BULL_BOARD_TOKEN ?? '',
+  sessionSecret,
+  sessionCookieSecure: nodeEnv === 'production',
+  googleClientId: optional('GOOGLE_CLIENT_ID'),
+  googleClientSecret: optional('GOOGLE_CLIENT_SECRET'),
+  googleRedirectUri: process.env.GOOGLE_REDIRECT_URI ?? 'http://localhost:4000/api/auth/google/callback',
+  slackClientId: optional('SLACK_CLIENT_ID'),
+  slackClientSecret: optional('SLACK_CLIENT_SECRET'),
+  slackRedirectUri: process.env.SLACK_REDIRECT_URI ?? 'http://localhost:4000/api/integrations/slack/callback',
+  elasticsearchUrl: process.env.ELASTICSEARCH_URL ?? 'http://localhost:9200',
+  elasticsearchUsername: optional('ELASTICSEARCH_USERNAME'),
+  elasticsearchPassword: optional('ELASTICSEARCH_PASSWORD'),
   allowedSmtpHosts: (process.env.ALLOWED_SMTP_HOSTS ?? 'smtp.ethereal.email')
     .split(',').map((host) => host.trim().toLowerCase()).filter(Boolean),
 };

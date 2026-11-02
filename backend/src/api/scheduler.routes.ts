@@ -2,10 +2,10 @@ import { Router } from 'express';
 import { AppError } from '../domain/errors/app-error.js';
 import { senderService } from '../application/senders/sender.service.js';
 import { scheduleService } from '../application/scheduling/schedule.service.js';
-import { developmentUser } from '../infrastructure/http/development-user.js';
+import { requireAuthentication } from '../infrastructure/http/require-authentication.js';
 
 export const schedulerRouter = Router();
-schedulerRouter.use(developmentUser);
+schedulerRouter.use(requireAuthentication);
 
 schedulerRouter.get('/senders', async (request, response) => {
   response.json({ senders: await senderService.list(requireUserId(request.userId)) });

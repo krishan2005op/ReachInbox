@@ -1,7 +1,8 @@
-import type { OutboxEvent } from '../../../generated/prisma/index.js';
+import type { OutboxEvent } from '../../../generated/prisma-client/index.js';
 import { env } from '../../config/env.js';
 import { prisma } from '../database/prisma.js';
 import { emailQueue } from './queue.js';
+import { emailIndexService } from '../../application/search/email-index.service.js';
 
 async function claimOutboxBatch(): Promise<OutboxEvent[]> {
   const now = new Date();
@@ -43,6 +44,14 @@ async function markOutboxFailure(event: OutboxEvent, error: unknown) {
 
 async function publish(event: OutboxEvent) {
   const payload = event.payload as { emailId?: unknown };
+  if (event.eventType === 'email.index' && typeof payload.emailId === 'string') {
+    await emailIndexService.index(payload.emailId);
+    await prisma.outboxEvent.update({
+      where: { id: event.id },
+      data: { status: 'PUBLISHED', lockedAt: null, publishedAt: new Date(), lastError: null },
+    });
+    return;
+  }
   if (event.eventType !== 'email.schedule' || typeof payload.emailId !== 'string') {
     await prisma.outboxEvent.update({
       where: { id: event.id },
@@ -53,7 +62,7 @@ async function publish(event: OutboxEvent) {
 
   const email = await prisma.email.findUnique({
     where: { id: payload.emailId },
-    select: { id: true, scheduledAt: true, status: true },
+    select: { id: true, userId: true, scheduledAt: true, status: true },
   });
   if (!email) {
     await prisma.outboxEvent.update({
@@ -77,6 +86,16 @@ async function publish(event: OutboxEvent) {
     prisma.email.updateMany({
       where: { id: email.id, status: 'SCHEDULED' },
       data: { status: 'QUEUED', queueJobId: jobId },
+    }),
+    prisma.outboxEvent.createMany({
+      data: [{
+        userId: email.userId,
+        aggregateId: email.id,
+        eventType: 'email.index',
+        dedupeKey: `email:${email.id}:index:queued`,
+        payload: { emailId: email.id },
+      }],
+      skipDuplicates: true,
     }),
   ]);
 }

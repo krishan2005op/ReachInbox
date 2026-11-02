@@ -10,18 +10,54 @@ import { prisma } from './infrastructure/database/prisma.js';
 import { errorHandler, notFoundHandler } from './infrastructure/http/error-handler.js';
 import { schedulerRouter } from './api/scheduler.routes.js';
 import { emailQueue } from './infrastructure/queue/queue.js';
+import session from 'express-session';
+import { RedisSessionStore } from './infrastructure/http/redis-session-store.js';
+import { authRouter } from './api/auth.routes.js';
+import { integrationsRouter } from './api/integrations.routes.js';
+import { searchRouter } from './api/search.routes.js';
 
 export function createApp(frontendOrigin: string) {
   const app = express();
 
   app.disable('x-powered-by');
+  if (env.nodeEnv === 'production') app.set('trust proxy', 1);
   app.use(cors({ origin: frontendOrigin, credentials: true }));
   app.use(express.json({ limit: '1mb' }));
+  app.use(session({
+    name: 'reachinbox.sid',
+    store: new RedisSessionStore(),
+    secret: env.sessionSecret,
+    resave: false,
+    saveUninitialized: false,
+    cookie: {
+      httpOnly: true,
+      secure: env.sessionCookieSecure,
+      sameSite: 'lax',
+      maxAge: 8 * 60 * 60 * 1000,
+    },
+  }));
+  app.use((request, _response, next) => {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method) && request.path.startsWith('/api/')) {
+      const origin = request.get('origin');
+      if (origin && origin !== frontendOrigin) {
+        next(new AppError('Request origin is not allowed', 403, 'ORIGIN_NOT_ALLOWED'));
+        return;
+      }
+      if (env.nodeEnv === 'production' && request.session.userId && !origin) {
+        next(new AppError('Origin header is required for authenticated requests', 403, 'ORIGIN_REQUIRED'));
+        return;
+      }
+    }
+    next();
+  });
 
   const boardAdapter = new ExpressAdapter();
   boardAdapter.setBasePath('/admin/queues');
   createBullBoard({ queues: [new BullMQAdapter(emailQueue)], serverAdapter: boardAdapter });
   app.use('/admin/queues', protectBullBoard, boardAdapter.getRouter());
+  app.use('/api/auth', authRouter);
+  app.use('/api/integrations', integrationsRouter);
+  app.use('/api/search', searchRouter);
   app.use('/api', schedulerRouter);
 
   app.get('/health', (_request, response) => {

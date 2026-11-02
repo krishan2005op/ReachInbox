@@ -1,6 +1,7 @@
 import { env } from './config/env.js';
 import { createApp } from './app.js';
 import { closeEmailQueue } from './infrastructure/queue/queue.js';
+import { closeRedisSessionStore } from './infrastructure/http/redis-session-store.js';
 
 const app = createApp(env.frontendOrigin);
 const server = app.listen(env.port, () => {
@@ -12,6 +13,7 @@ async function shutdown(signal: string) {
   server.close(async () => {
     const { prisma } = await import('./infrastructure/database/prisma.js');
     await closeEmailQueue();
+      await closeRedisSessionStore();
     await prisma.$disconnect();
     process.exit(0);
   });

@@ -1,12 +1,14 @@
 import { DelayedError, type Job } from 'bullmq';
 import nodemailer from 'nodemailer';
 import type SMTPTransport from 'nodemailer/lib/smtp-transport';
-import type { DeliveryAttemptStatus, EmailStatus } from '../../../generated/prisma/index.js';
+import type { DeliveryAttemptStatus, EmailStatus } from '../../../generated/prisma-client/index.js';
 import { env } from '../../config/env.js';
 import { prisma } from '../database/prisma.js';
 import { getSenderTransport } from '../mail/smtp-transport.js';
 import { reserveSendSlot } from './send-slot.js';
 import type { EmailJobData } from './queue.js';
+import { enqueueEmailIndex } from './email-index-outbox.js';
+import { notifySlackRateLimit } from '../../application/integrations/slack.service.js';
 
 function errorMessage(error: unknown) {
   const message = error instanceof Error ? error.message : 'SMTP delivery failed';
@@ -33,16 +35,20 @@ function smtpFailure(error: unknown): {
 
 async function markInterruptedSendAmbiguous(emailId: string) {
   const now = new Date();
-  await prisma.$transaction([
-    prisma.email.updateMany({
+  await prisma.$transaction(async (tx) => {
+    const changed = await tx.email.updateMany({
       where: { id: emailId, status: 'SENDING' },
       data: { status: 'AMBIGUOUS', lastError: 'Worker stopped during SMTP delivery; outcome is unknown' },
-    }),
-    prisma.deliveryAttempt.updateMany({
+    });
+    await tx.deliveryAttempt.updateMany({
       where: { emailId, status: 'STARTED' },
       data: { status: 'AMBIGUOUS', finishedAt: now, error: 'Worker stopped during SMTP delivery; outcome is unknown' },
-    }),
-  ]);
+    });
+    if (changed.count) {
+      const email = await tx.email.findUnique({ where: { id: emailId }, select: { userId: true } });
+      if (email) await enqueueEmailIndex(tx, { emailId, userId: email.userId, version: 'ambiguous' });
+    }
+  });
 }
 
 export async function processEmailJob(job: Job<EmailJobData>, token?: string) {
@@ -68,14 +74,20 @@ export async function processEmailJob(job: Job<EmailJobData>, token?: string) {
   if (!slot.allowed) {
     if (slot.reason === 'hourly') {
       const hour = Math.floor(Date.now() / 3_600_000) * 3_600_000;
-      await prisma.rateLimitNotification.createMany({
-        data: [{ userId: email.userId, senderId: email.senderId, windowStart: new Date(hour) }],
-        skipDuplicates: true,
-      });
+      await notifySlackRateLimit({ userId: email.userId, senderId: email.senderId, windowStart: new Date(hour) });
     }
-    await prisma.email.updateMany({
-      where: { id: email.id, status: { in: ['SCHEDULED', 'QUEUED'] } },
-      data: { scheduledAt: new Date(slot.at) },
+    await prisma.$transaction(async (tx) => {
+      const changed = await tx.email.updateMany({
+        where: { id: email.id, status: { in: ['SCHEDULED', 'QUEUED'] } },
+        data: { scheduledAt: new Date(slot.at) },
+      });
+      if (changed.count) {
+        await enqueueEmailIndex(tx, {
+          emailId: email.id,
+          userId: email.userId,
+          version: `reschedule:${slot.at}`,
+        });
+      }
     });
     if (!token) throw new Error('BullMQ lock token is missing; the job will be retried');
     await job.moveToDelayed(slot.at, token);
@@ -89,9 +101,11 @@ export async function processEmailJob(job: Job<EmailJobData>, token?: string) {
     });
     if (claimed.count === 0) return null;
     const current = await tx.email.findUniqueOrThrow({ where: { id: email.id }, select: { attemptCount: true } });
-    return tx.deliveryAttempt.create({
+    const createdAttempt = await tx.deliveryAttempt.create({
       data: { emailId: email.id, attemptNumber: current.attemptCount, status: 'STARTED' },
     });
+    await enqueueEmailIndex(tx, { emailId: email.id, userId: email.userId, version: `sending:${current.attemptCount}` });
+    return createdAttempt;
   });
   if (!attempt) return;
 
@@ -106,24 +120,29 @@ export async function processEmailJob(job: Job<EmailJobData>, token?: string) {
   } catch (error) {
     const failure = smtpFailure(error);
     const message = errorMessage(error);
-    await prisma.$transaction([
-      prisma.email.update({
+    await prisma.$transaction(async (tx) => {
+      await tx.email.update({
         where: { id: email.id },
         data: { status: failure.emailStatus, lastError: message },
-      }),
-      prisma.deliveryAttempt.update({
+      });
+      await tx.deliveryAttempt.update({
         where: { id: attempt.id },
         data: { status: failure.attemptStatus, finishedAt: new Date(), error: message },
-      }),
-    ]);
+      });
+      await enqueueEmailIndex(tx, {
+        emailId: email.id,
+        userId: email.userId,
+        version: `attempt:${attempt.attemptNumber}:${failure.emailStatus}`,
+      });
+    });
     if (failure.retry) throw error;
     return;
   }
 
   const sentAt = new Date();
   const previewUrl = nodemailer.getTestMessageUrl(result);
-  await prisma.$transaction([
-    prisma.email.update({
+  await prisma.$transaction(async (tx) => {
+    await tx.email.update({
       where: { id: email.id },
       data: {
         status: 'SENT',
@@ -132,19 +151,26 @@ export async function processEmailJob(job: Job<EmailJobData>, token?: string) {
         smtpPreviewUrl: typeof previewUrl === 'string' ? previewUrl : null,
         lastError: null,
       },
-    }),
-    prisma.deliveryAttempt.update({
+    });
+    await tx.deliveryAttempt.update({
       where: { id: attempt.id },
       data: { status: 'SENT', finishedAt: sentAt, smtpMessageId: result.messageId ?? null },
-    }),
-  ]);
+    });
+    await enqueueEmailIndex(tx, { emailId: email.id, userId: email.userId, version: `sent:${attempt.attemptNumber}` });
+  });
 }
 
 export async function markFinalQueueFailure(job: Job<EmailJobData> | undefined, error: Error) {
   if (!job || job.attemptsMade < (job.opts.attempts ?? 1)) return;
   const message = errorMessage(error);
-  await prisma.email.updateMany({
-    where: { id: job.data.emailId, status: 'QUEUED' },
-    data: { status: 'FAILED', lastError: message },
+  await prisma.$transaction(async (tx) => {
+    const changed = await tx.email.updateMany({
+      where: { id: job.data.emailId, status: 'QUEUED' },
+      data: { status: 'FAILED', lastError: message },
+    });
+    if (changed.count) {
+      const email = await tx.email.findUnique({ where: { id: job.data.emailId }, select: { userId: true } });
+      if (email) await enqueueEmailIndex(tx, { emailId: job.data.emailId, userId: email.userId, version: 'queue-failed' });
+    }
   });
 }

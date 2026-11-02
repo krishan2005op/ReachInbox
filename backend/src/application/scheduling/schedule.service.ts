@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { Prisma, type EmailStatus } from '../../../generated/prisma/index.js';
+import { Prisma, type EmailStatus } from '../../../generated/prisma-client/index.js';
 import { env } from '../../config/env.js';
 import { AppError } from '../../domain/errors/app-error.js';
 import { campaignRepository } from '../../infrastructure/repositories/campaign.repository.js';

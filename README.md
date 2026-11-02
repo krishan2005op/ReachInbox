@@ -118,3 +118,39 @@ npm run db:migrate --workspace backend -- --name describe_your_change
 Set `DATABASE_URL` in `.env` to `postgresql://reachinbox:reachinbox_dev@localhost:5432/reachinbox_core?schema=public` for this checkout. For migrations in your own environment, use your own database credentials.
 
 The API exposes `GET /health/ready`, which returns HTTP 200 only when PostgreSQL responds to a query. The general `GET /health` route remains a process health check. Centralized API errors use a stable `{ error: { code, message } }` response shape.
+
+## Module 4: authentication, Slack and email search
+
+### Google sign-in and sessions
+
+The API uses Google's OAuth authorization-code flow and verifies Google's signed identity token and verified email before creating or refreshing the local user. OAuth state is kept in a Redis-backed, HTTP-only session. Production sessions require `SESSION_SECRET` with at least 32 characters and set secure, same-site cookies. In local development, API requests use the configured developer identity so scheduling can be exercised without OAuth; production requires a Google session.
+
+Create a Google OAuth client of type **Web application** and set its authorized redirect URI to `http://localhost:4000/api/auth/google/callback`. Configure `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the root `.env`; the redirect URI can be overridden with `GOOGLE_REDIRECT_URI`. Routes:
+
+- `GET /api/auth/google` starts sign-in.
+- `GET /api/auth/me` returns the current user's public profile and whether the session is Google-backed or local development.
+- `POST /api/auth/logout` destroys the server-side session.
+
+The frontend Vite server proxies `/api` to the backend, and its sign-in and logout controls use the session cookie. OAuth secrets stay on the backend.
+
+### Slack notifications
+
+Create a Slack app and add `http://localhost:4000/api/integrations/slack/callback` as an OAuth redirect URL. Set `SLACK_CLIENT_ID` and `SLACK_CLIENT_SECRET` in `.env`; override the callback with `SLACK_REDIRECT_URI` if needed. The app requests `chat:write` and `incoming-webhook`; the Slack authorization page lets the user choose a notification channel. The access token and incoming webhook URL are encrypted with `INTEGRATION_ENCRYPTION_KEY` and are never returned by the API. Disconnect revokes the Slack token and deletes the local connection; reconnect replaces it.
+
+The worker records one rate-limit notification per sender and UTC hour. Only the process that creates that unique record sends the Slack webhook message, which prevents notification spam across workers. A missing Slack connection is recorded as a failed notification and does not interrupt email scheduling or delivery. Later connected rate-limit events can notify without a redeploy.
+
+Routes:
+
+- `GET /api/integrations/slack/connect` starts Slack OAuth.
+- `GET /api/integrations/slack/status` returns connection metadata only.
+- `GET /api/integrations/slack/callback` completes authorization.
+- `POST /api/integrations/slack/disconnect` revokes and removes the integration.
+
+### Elasticsearch indexing and search
+
+The outbox dispatcher indexes email documents after queue publication and after delivery status changes. Documents use the email UUID as their deterministic Elasticsearch `_id`; retries overwrite that same document. Historical emails can be indexed for the current user with `POST /api/search/reindex`. Search uses a mandatory exact `userId` filter before matching recipient, subject, or body, so another user's records are not returned. Configure `ELASTICSEARCH_URL` (and optional `ELASTICSEARCH_USERNAME` / `ELASTICSEARCH_PASSWORD`) in `.env`. The local Compose Elasticsearch has security disabled for development only.
+
+- `POST /api/search/reindex` queues a backfill for the authenticated user's records; it is idempotent and limited to 50,000 records per request.
+- `GET /api/search?q=term` returns matching records for the authenticated user.
+
+Elasticsearch is eventually consistent: database/outbox writes commit first, and the worker retries indexing failures with backoff. SMTP delivery does not wait on search indexing.

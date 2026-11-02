@@ -1,4 +1,4 @@
-import type { CampaignStatus } from '../../../generated/prisma/index.js';
+import type { CampaignStatus } from '../../../generated/prisma-client/index.js';
 import { prisma } from '../database/prisma.js';
 
 export const campaignRepository = {
