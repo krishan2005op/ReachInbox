@@ -318,12 +318,4 @@ For a controlled integration test, set a low `MAX_EMAILS_PER_HOUR_PER_SENDER` an
 
 Sign in at <http://localhost:5173>, switch between **Scheduled** and **Sent**, and search for a recipient or subject. Search supports a prefix on the last word, so `Deployin` should find a subject containing `Deploying`. Results are limited to the signed-in user. Open a row, then use **Compose** to upload a `.csv` or `.txt` lead list. Verify the Ethereal preview link opens the captured message. You can check empty states with a new local user; for an error state, temporarily stop a local dependency and restore it after the check.
 
-## GitHub submission checklist
-
-- [ ] Run `npm run typecheck`, `npm run build`, integration smoke test, and (on disposable volumes) scheduling load test.
-- [ ] Verify Google OAuth, Ethereal send, Slack notification, Elasticsearch results, restart recovery, and user isolation with configured accounts.
-- [ ] Confirm `.env` and all credentials are untracked. `.env.example` is ignored by this checkout per repository owner instruction; this README documents the variables required for setup.
-- [ ] Review `git status` and commit only intended project files.
-- [ ] Create a **private** GitHub repository, push only with the owner's approval, and grant access to `Mitrajit` and `Yadav036`.
-
-No repository is pushed or made public by these instructions.
+No repository is pushed or made public according to instructions.
