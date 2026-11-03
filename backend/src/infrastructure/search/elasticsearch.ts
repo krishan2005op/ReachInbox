@@ -62,7 +62,9 @@ export async function searchEmailDocuments(userId: string, query: string) {
       query: {
         bool: {
           filter: [{ term: { userId } }],
-          must: [{ multi_match: { query, fields: ['recipient', 'subject', 'body'], type: 'best_fields' } }],
+          // Match complete earlier terms and allow the final typed term to be a prefix,
+          // so queries like "Deployin" can find a subject containing "Deploying".
+          must: [{ multi_match: { query, fields: ['recipient', 'subject', 'body'], type: 'bool_prefix' } }],
         },
       },
       sort: [{ scheduledAt: { order: 'desc' } }],
