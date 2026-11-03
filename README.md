@@ -1,24 +1,36 @@
-# ReachInbox Email Scheduler
+# ReachInbox email scheduler
 
-A TypeScript email scheduling service and React dashboard. The API persists campaigns and email records in PostgreSQL, dispatches transactional outbox events to BullMQ on Redis, and sends through verified Ethereal SMTP accounts. Elasticsearch provides user-scoped search. Google OAuth secures real user sessions; Slack OAuth enables rate-limit alerts.
+This is a small email scheduler with a web dashboard. A user can choose a sender, upload a list of addresses, write a message, and schedule it for later. The API stores the campaign in PostgreSQL and uses BullMQ with Redis to hold the scheduled work. The worker sends through Ethereal, so messages can be inspected there but are not delivered to real inboxes.
 
-## Feature checklist
+## What is included
 
-- [x] Express and TypeScript API with validated, user-scoped endpoints.
-- [x] PostgreSQL schema managed with Prisma; isolated sender, campaign, email, integration, and delivery records.
-- [x] Transactional outbox and deterministic BullMQ job IDs.
-- [x] Persistent BullMQ delayed jobs backed by Redis append-only persistence; no cron scheduler.
-- [x] Configurable worker concurrency and sender-specific minimum send spacing across worker instances.
-- [x] Atomic Redis hourly rate limits. Jobs that reach the limit are delayed into a later UTC-hour window.
-- [x] Multiple independently configured Ethereal senders; credentials are encrypted at rest.
-- [x] SMTP outcome states distinguish sent, failed, and ambiguous. Exactly-once SMTP delivery is not claimed.
-- [x] Google OAuth authorization-code flow, HTTP-only Redis-backed sessions, protected APIs, and logout.
-- [x] Slack OAuth connect/disconnect and actual Slack rate-limit notifications with sender/hour deduplication.
-- [x] Elasticsearch indexing with deterministic document IDs and authenticated-user filters.
-- [x] Protected Bull Board at `/admin/queues`.
-- [x] React/TypeScript/Tailwind dashboard with scheduled and sent views, search, compose, CSV/TXT leads, sender setup, scheduling, loading, error, and empty states.
-- [x] Docker Compose for PostgreSQL, Redis, and Elasticsearch.
-- [x] Integration smoke and future-scheduled load scripts.
+### Backend
+
+- TypeScript API built with Express, with PostgreSQL access through Prisma.
+- Scheduling endpoint that stores campaign, email, and outbox records together.
+- BullMQ delayed jobs with deterministic IDs and Redis persistence. There is no cron scheduler.
+- A separate worker process with configurable concurrency, minimum spacing between sends, and Redis-backed hourly limits per sender.
+- Jobs that hit the hourly limit are moved to a later UTC hour instead of being discarded.
+- Ethereal SMTP senders, with SMTP credentials encrypted before they are saved.
+- Email outcomes for sent, failed, and ambiguous SMTP results. The app does not promise exactly-once delivery because an SMTP timeout can leave the result unclear.
+- Google sign-in with Redis-backed HTTP-only sessions, protected user routes, and logout.
+- Slack connect and disconnect. When a sender reaches its limit, the app can send a real Slack notification and deduplicates it per sender and UTC hour.
+- Elasticsearch indexing and search scoped to the signed-in user.
+- Bull Board at `/admin/queues`, protected with a token.
+
+### Frontend
+
+- React, TypeScript, and Tailwind dashboard.
+- Google sign-in, user profile, and logout.
+- Compose form for subject, message, sender, start time, send delay, and hourly limit.
+- CSV and text lead upload with address parsing.
+- Separate scheduled and sent email views, search, loading and error messages, and empty states.
+
+### Local services and scripts
+
+- Docker Compose starts PostgreSQL, Redis, and Elasticsearch for local development.
+- `npm run test:integration` runs a small delivery-and-search check using Ethereal.
+- `npm run test:load:schedule` creates future scheduled jobs to exercise the scheduling API. Use only a disposable database for that test.
 
 ## Architecture
 
@@ -38,6 +50,16 @@ BullMQ worker (separate process)
   └─ Rate-limit notification → Slack webhook when connected
 ```
 
+For the hosted demo, Vercel serves the dashboard and forwards `/api/*` requests to the HTTPS API. AWS runs the API, worker, PostgreSQL, and Redis on the app instance; Elasticsearch runs on a separate instance and is reachable through the private network. Caddy handles HTTPS for the API hostname. The database, Redis, and Elasticsearch ports should stay private.
+
+## Hosted demo
+
+- Dashboard: <https://reachinbox-one-silk.vercel.app>
+- API health: <https://reachinbox-demo-krishan.duckdns.org/health>
+- Database readiness: <https://reachinbox-demo-krishan.duckdns.org/health/ready>
+
+Email sending in this demo uses Ethereal. The messages can be previewed in Ethereal but are not delivered to recipients' real inboxes.
+
 ### Scheduling, persistence, and idempotency
 
 `POST /api/schedules` commits a campaign, its emails, and one outbox event per email in one PostgreSQL transaction. The dispatcher publishes unpublished outbox events to BullMQ using a deterministic job ID, then records publication. If it crashes after Redis accepts a job but before PostgreSQL records publication, retrying uses the same job ID. The application does not copy every scheduled database row into Redis on startup.
@@ -56,34 +78,41 @@ Ethereal captures messages for inspection and does not deliver them to real reci
 
 - Node.js 20.19+ (Node 24 supported) and npm 10+.
 - Docker Desktop with Docker Compose v2.
-- Google OAuth web client for real sign-in.
-- Ethereal test SMTP account to send test messages.
-- Slack app credentials to test real Slack notifications.
-- Elasticsearch is provided by Compose for local development.
+- A Google OAuth web client for real sign-in.
+- An Ethereal test SMTP account for sending previewable messages.
+- A Slack app if you want to test Slack notifications.
+- Elasticsearch runs in Compose for local development.
 
 ## Local setup
 
-1. Clone the repository and run commands from its root.
-2. Create a local `.env` file. `.env` and `.env.example` are intentionally ignored by Git in this checkout. The variable names and meanings are documented below; never commit secrets.
-3. Set `DATABASE_URL` to `postgresql://reachinbox:reachinbox_dev@localhost:5432/reachinbox_core?schema=public` for the local Compose database. Keep your own credentials if you changed Compose settings.
-4. Generate and set secrets:
+1. Clone the repository and run the commands from its root folder.
+2. Create a `.env` file in the repository root. It is used by Docker Compose and the running API/worker. This checkout also ignores `.env.example`, as requested by the repository owner, so use the variable list below when making your own file. Never commit either file or put secrets in the frontend.
+3. Put the local database URL in the root `.env`:
+
+   ```env
+   DATABASE_URL=postgresql://reachinbox:reachinbox_dev@localhost:5432/reachinbox_core?schema=public
+   ```
+
+   Prisma commands run from the backend workspace, so also create `backend/.env` with the same `DATABASE_URL`. Keep the two values in sync if you change the local database credentials. Both `.env` files are ignored by Git.
+
+4. Generate the values used to protect saved integration credentials and Bull Board:
 
    ```powershell
    node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
    ```
 
-   Use a generated 32-byte hex value for `INTEGRATION_ENCRYPTION_KEY`, and a different random value for `BULL_BOARD_TOKEN`. Set a separate random `SESSION_SECRET` (at least 32 characters) before production use. Keep these values private and back them up securely. Losing the encryption key makes stored SMTP/Slack credentials unreadable.
+   Use one generated 64-character hex value for `INTEGRATION_ENCRYPTION_KEY`, and use a different random value for `BULL_BOARD_TOKEN`. Production also needs its own `SESSION_SECRET` of at least 32 characters. Keep these values private and back them up safely. If the encryption key is lost, saved SMTP and Slack credentials can no longer be decrypted.
 
-5. Install packages, start infrastructure, and generate the Prisma client:
+5. Install packages, start the local services, generate Prisma Client, and apply the checked-in migrations:
 
    ```powershell
-   npm install
+   npm ci
    docker compose up -d
    npm run db:generate --workspace backend
-   npm run db:status --workspace backend
+   npm exec --workspace backend -- prisma migrate deploy
    ```
 
-   If the database schema has unapplied checked-in migrations, apply them with `npm run db:migrate --workspace backend` in development. Do not point this checkout at a database with an unknown migration history.
+   If the migration command says `DATABASE_URL` is missing, check `backend/.env`; Prisma must be able to read it from that workspace. Don’t point this checkout at a database with an unknown migration history.
 
 6. Start the API, worker, and frontend:
 
@@ -140,7 +169,7 @@ Create `.env` at the repository root. Values marked optional use the documented 
 
 ### Google OAuth
 
-In Google Cloud Console create an OAuth client with application type **Web application**. Add `http://localhost:4000/api/auth/google/callback` as an authorized redirect URI. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `.env`; set `GOOGLE_REDIRECT_URI` if using a different callback. The API uses state validation, verifies the returned identity, and stores the session server-side in Redis with an HTTP-only cookie. `GET /api/auth/me` returns only public profile fields; `POST /api/auth/logout` destroys the session. Local `NODE_ENV=development` also provides the configured developer identity for local API testing.
+In Google Cloud Console create an OAuth client with application type **Web application**. For local development, add `http://localhost:4000/api/auth/google/callback` as an authorized redirect URI. For the hosted demo, the redirect URI is `https://reachinbox-one-silk.vercel.app/api/auth/google/callback`. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the server's `.env`; set `GOOGLE_REDIRECT_URI` to the callback for the environment you are running. The API validates OAuth state and keeps the session in Redis behind an HTTP-only cookie. `GET /api/auth/me` returns public profile fields, and `POST /api/auth/logout` ends the session. Local `NODE_ENV=development` also provides the configured developer identity for local API testing.
 
 ### Ethereal SMTP sender
 
@@ -148,7 +177,7 @@ Create a test account at [Ethereal Email](https://ethereal.email/). In the dashb
 
 ### Slack OAuth and notifications
 
-Create a Slack app, add `http://localhost:4000/api/integrations/slack/callback` as an OAuth redirect URL, and configure bot scopes `chat:write` and `incoming-webhook`. Install the app to a test workspace, set `SLACK_CLIENT_ID` and `SLACK_CLIENT_SECRET`, then connect using the dashboard profile menu. The OAuth flow stores encrypted credentials and the selected notification channel. Disconnect/reconnect is available in the same menu. When the sender's hourly counter is exhausted, one deduplicated message per sender and UTC hour is sent to Slack. No Slack connection means no message and does not stop email delivery.
+Create a Slack app and add `http://localhost:4000/api/integrations/slack/callback` for local development. For the hosted demo, add `https://reachinbox-one-silk.vercel.app/api/integrations/slack/callback`. Configure the `chat:write` and `incoming-webhook` scopes, install the app to a test workspace, set `SLACK_CLIENT_ID` and `SLACK_CLIENT_SECRET` in the server's `.env`, and connect from the dashboard profile menu. The app stores the connection credentials encrypted and lets the user disconnect or reconnect. When a sender reaches its hourly limit, Slack receives one notification per sender and UTC hour. If Slack is not connected, email delivery continues without a notification.
 
 ## API overview
 
@@ -286,7 +315,7 @@ For a controlled integration test, set a low `MAX_EMAILS_PER_HOUR_PER_SENDER` an
 
 ### Search and frontend checks
 
-Sign in at <http://localhost:5173>, switch between **Scheduled** and **Sent**, search for a recipient/subject, open a row, and use **Compose** to upload a `.csv`/`.txt` lead list. The counts/rows should update, search is limited to the signed-in user, and the Ethereal preview link opens the captured message. Verify empty and error states by using a new local user or temporarily stopping a dependency, then restore services.
+Sign in at <http://localhost:5173>, switch between **Scheduled** and **Sent**, and search for a recipient or subject. Search supports a prefix on the last word, so `Deployin` should find a subject containing `Deploying`. Results are limited to the signed-in user. Open a row, then use **Compose** to upload a `.csv` or `.txt` lead list. Verify the Ethereal preview link opens the captured message. You can check empty states with a new local user; for an error state, temporarily stop a local dependency and restore it after the check.
 
 ## GitHub submission checklist
 
