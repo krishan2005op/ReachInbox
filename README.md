@@ -34,20 +34,21 @@ This is a small email scheduler with a web dashboard. A user can choose a sender
 
 ## Architecture
 
-```text
-React dashboard (5173)
-  └─ Vite /api proxy → Express API (4000)
-       ├─ Google OAuth + Redis-backed session
-       ├─ PostgreSQL / Prisma: users, senders, campaigns, emails, outbox
-       ├─ Transactional outbox dispatcher → BullMQ delayed jobs in Redis
-       ├─ Elasticsearch email index and user-scoped search
-       └─ Bull Board (protected)
-
-BullMQ worker (separate process)
-  ├─ Configurable concurrency
-  ├─ Atomic Redis sender spacing and hourly counters
-  ├─ Encrypted Ethereal SMTP sender credentials → Nodemailer
-  └─ Rate-limit notification → Slack webhook when connected
+```mermaid
+flowchart LR
+    User[User] --> UI[React dashboard<br/>Vercel or local Vite]
+    UI -->|API requests| API[Express API<br/>Google OAuth and sessions]
+    API -->|Save campaign, emails, outbox| DB[(PostgreSQL)]
+    API <-->|Sessions and queue dashboard| Redis[(Redis<br/>BullMQ and persistence)]
+    Worker[Worker process<br/>outbox dispatcher and email worker] -->|Claim outbox events| DB
+    Worker -->|Publish delayed jobs| Redis
+    Redis -->|Due jobs| Worker
+    Worker -->|Send with Nodemailer| SMTP[Ethereal SMTP]
+    Worker -->|Update delivery state| DB
+    API -->|User-scoped search| ES[(Elasticsearch)]
+    Worker -->|Index email records| ES
+    API -->|OAuth connection| Slack[Slack]
+    Worker -->|Rate-limit notification| Slack
 ```
 
 For the hosted demo, Vercel serves the dashboard and forwards `/api/*` requests to the HTTPS API. AWS runs the API, worker, PostgreSQL, and Redis on the app instance; Elasticsearch runs on a separate instance and is reachable through the private network. Caddy handles HTTPS for the API hostname. The database, Redis, and Elasticsearch ports should stay private.
